@@ -1,13 +1,12 @@
 # 发布与回滚
 
-## 触发与范围
+## 检查与发布状态
 
-[CI](../.github/workflows/ci.yml) 对非 main 分支推送和 PR 运行全仓验证。先确认 dev 通过，再快进 main。
+生产发布已暂停。推送到任意分支和提交拉取请求都会触发 [CI](../.github/workflows/ci.yml)，对三个站点运行全仓验证。将 `dev` 合入 `main` 需要先通过拉取请求的 `studio-verify` 检查。
 
-- **全量发布**。推送 main 触发[部署工作流](../.github/workflows/deploy.yml)。变更全部匹配 `**/*.md` 或根目录 `.docs/**` 时跳过。其他推送执行 `pnpm run verify`，通过后依次发布 HTML、React、Vue3。
-- **单站发布**。在根目录用已认证的 GitHub CLI 执行 `pnpm run deploy:html`、`pnpm run deploy:react` 或 `pnpm run deploy:vue3`。只验证并发布选中应用。命令成功仅表示已派发，结果见 [Actions](https://github.com/HuberyYang-Space/about-me/actions/workflows/deploy.yml)。
+保留原有单站命令 `pnpm run deploy:html`、`pnpm run deploy:react` 和 `pnpm run deploy:vue3`。这些命令通过 GitHub CLI 调用主分支的[手动工作流](../.github/workflows/deploy.yml)，只检查选中的站点。请在 [Actions](https://github.com/HuberyYang-Studio/about-me/actions/workflows/deploy.yml) 查看结果。
 
-部署任务串行执行，检出执行时的 main。工作流使用 SERVER_HOST、SERVER_USERNAME、SERVER_SSH_KEY 和 SERVER_HOST_FINGERPRINT。站点参数用 `DEPLOY_SITE` 传递，避免 SSH Action 覆盖 `TARGET`。构建产物和[切换脚本](../scripts/release/activate.py)一次上传到主站 incoming 下的本次运行目录，切换脚本退出时清理。
+下文记录服务器现有结构与恢复方式。当前工作流不会上传文件或切换站点。
 
 [公共构建插件](../tooling/vite/homepage.ts)按应用目录自动标记站点。全仓验证与服务器切换前使用同一函数检查站点归属、公共许可证和实际引用的静态资源。切换脚本按 Manifest 所在目录检查安装图标。图标应为同目录的 PNG，漏传、空文件或越界引用都会阻止切换。
 

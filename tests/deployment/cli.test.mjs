@@ -19,42 +19,48 @@ function stubCommand(t, name) {
   }).trim()
 }
 
-test('仅 main 自动发布，忽略文档，手动发布与自动发布串行执行', () => {
-  assert.deepEqual(workflow.on.push.branches, ['main'])
-  assert.deepEqual(workflow.on.push['paths-ignore'], ['**/*.md', '.docs/**'])
-  assert.equal(workflow.jobs.deploy.if, 'github.ref == \'refs/heads/main\'')
-  const checkout = workflow.jobs.deploy.steps.find(step => step.uses?.startsWith('actions/checkout@'))
-  assert.equal(checkout?.with?.ref, 'main', '排队任务应检出执行时的 main')
-  assert.equal(workflow.concurrency.group, 'deploy-about-me')
-  assert.equal(workflow.concurrency.queue, 'max')
-  assert.notEqual(workflow.concurrency['cancel-in-progress'], true)
+const ci = parse(readFileSync('.github/workflows/ci.yml', 'utf8'))
+
+test('每次推送和 PR 都验证，手动选择复用同一套检查', () => {
+  assert.equal(ci.on.push, null)
+  assert.equal(ci.on.pull_request, null)
+  assert.deepEqual(Object.keys(workflow.on), ['workflow_dispatch'])
+  assert.deepEqual(Object.keys(workflow.jobs), ['checks'])
+  assert.equal(workflow.jobs.checks.uses, './.github/workflows/ci.yml')
+  assert.equal(workflow.jobs.checks.with.target, `\${{ inputs.target }}`)
+  assert.equal(ci.on.workflow_call.inputs.target.required, true)
+  assert.deepEqual(ci.jobs['studio-verify'].needs, ['classify', 'verify'])
+  assert.equal(ci.jobs['studio-verify'].if, 'always()')
 })
 
-test('三个单站入口各自派发一次主仓 main 工作流', (t) => {
+test('三个单站入口各自请求一次主仓 main 检查', (t) => {
   const run = stubCommand(t, 'gh')
   assert.deepEqual(workflow.on.workflow_dispatch.inputs.target.options, apps)
   for (const app of apps) {
     const { scripts } = JSON.parse(readFileSync(`apps/${app}/package.json`, 'utf8'))
-    assert.equal(run(scripts.deploy), `workflow run deploy.yml --repo HuberyYang-Space/about-me --ref main -f target=${app}`)
+    assert.equal(run(scripts.deploy), `workflow run deploy.yml --repo HuberyYang-Studio/about-me --ref main -f target=${app}`)
   }
 })
 
-test('发布前只验证目标应用，全量发布执行根目录验证', (t) => {
-  const { env, steps } = workflow.jobs.deploy
+test('按站验证，未指定站点时验证全部应用，拒绝未知站点', (t) => {
   const run = stubCommand(t, 'pnpm')
-  const script = steps.find(step => step.name === '构建并验证').run
-  assert.equal(env.DEPLOY_SITE, `\${{ inputs.target || 'all' }}`)
-  assert.equal(run(script, { DEPLOY_SITE: 'all' }), 'run verify')
+  const step = ci.jobs.verify.steps.find(item => item.name === '构建并验证')
+  assert.equal(step.env.CHECK_SITE, `\${{ inputs.target || 'all' }}`)
+  assert.equal(run(step.run, { CHECK_SITE: 'all' }), 'run verify')
   for (const app of apps)
-    assert.equal(run(script, { DEPLOY_SITE: app }), `--filter @about-me/${app} run verify`)
-  assert.throws(() => run(script, { DEPLOY_SITE: 'unknown' }))
+    assert.equal(run(step.run, { CHECK_SITE: app }), `--filter @about-me/${app} run verify`)
+  assert.throws(() => run(step.run, { CHECK_SITE: 'unknown' }))
 })
 
-test('SSH 发布沿用构建站点，避开 ssh-action 的内部 TARGET 变量', () => {
-  const { env, steps } = workflow.jobs.deploy
-  const ssh = steps.find(step => step.uses?.startsWith('appleboy/ssh-action@')).with
-  const site = Object.keys(env).find(key => env[key].includes('inputs.target'))
-  assert.notEqual(site, 'TARGET')
-  assert(ssh.envs.split(',').includes(site))
-  assert(ssh.script.includes(`activate.py "$${site}"`))
+test('检查工作流不取得发布凭据，不上传制品，不连接服务器', () => {
+  for (const config of [ci, workflow]) {
+    assert.deepEqual(config.permissions, { contents: 'read' })
+    assert.doesNotMatch(JSON.stringify(config), /secrets|SERVER_SSH|appleboy|upload-artifact|environment|activate\.py/)
+  }
+  assert.deepEqual(Object.keys(ci.jobs).sort(), ['classify', 'studio-verify', 'verify'])
+  for (const job of [ci.jobs.classify, ci.jobs.verify]) {
+    const checkout = job.steps.find(step => step.uses?.startsWith('actions/checkout@'))
+    assert.equal(checkout.with['persist-credentials'], false)
+    assert.equal(checkout.with.ref, undefined)
+  }
 })
