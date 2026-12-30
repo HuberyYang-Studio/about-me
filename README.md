@@ -43,7 +43,7 @@ pnpm test
 pnpm build
 ```
 
-See the [CI](.github/workflows/ci.yml) and [deployment](.github/workflows/deploy.yml) workflows for the checks each path triggers.
+[CI](.github/workflows/ci.yml) checks all three sites on every push and pull request. The [manual workflow](.github/workflows/deploy.yml) checks one site at a time. Publishing is paused.
 
 ---
 

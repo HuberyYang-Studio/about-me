@@ -43,7 +43,7 @@ pnpm test
 pnpm build
 ```
 
-各目录的变动会触发哪些检查，见 [CI](.github/workflows/ci.yml) 和[部署配置](.github/workflows/deploy.yml)。
+每次推送和拉取请求都会触发[三站检查](.github/workflows/ci.yml)。[手动工作流](.github/workflows/deploy.yml)可以单独验证一个站点。站点发布已暂停。
 
 ---
 
