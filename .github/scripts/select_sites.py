@@ -5,9 +5,9 @@ from pathlib import Path
 
 from classify_changes import DISPLAY, classify_push, git
 
-SITES = ('html',)
-FIRST = 'html'
-PARENT = '2f047ab7355447e4b01b7c6452f2e34fea5b7d36'
+SITES = ('html', 'react')
+FIRST = 'react'
+PARENT = 'c3d0f0e625602f3a2084709de1f72924512abe54'
 
 
 def select(kind, before, paths):
