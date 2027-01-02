@@ -18,6 +18,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       kind: ${{ steps.policy.outputs.kind }}
+      targets: ${{ steps.policy.outputs.targets }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -30,9 +31,17 @@ jobs:
         run: |
           kind=$(python3 -B .github/scripts/classify_changes.py "$BASE" "$GITHUB_SHA")
           case "$kind" in app|docs|review) ;; *) exit 1 ;; esac
+          targets=$(python3 -B .github/scripts/select_sites.py "$BASE" "$GITHUB_SHA")
+          echo "targets=$targets" >> "$GITHUB_OUTPUT"
           echo "kind=$kind" >> "$GITHUB_OUTPUT"
 
   verify:
+    needs: classify
+    outputs:
+      html: ${{ steps.package.outputs.html }}
+      react: ${{ steps.package.outputs.react }}
+      vue3: ${{ steps.package.outputs.vue3 }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -54,14 +63,44 @@ jobs:
             html|react|vue3) pnpm --filter "@about-me/$CHECK_SITE" run verify ;;
             *) exit 1 ;;
           esac
+      - name: Check the static package
+        id: package
+        if: github.event_name == 'push' || github.event_name == 'pull_request'
+        run: |
+          set -euo pipefail
+          mkdir checked
+          for site in html react vue3; do
+            mkdir "checked/$site"
+            python3 -B .github/scripts/pack_site.py "apps/$site/dist" "checked/$site/site.zip" "$site" "checked/$site/initial.zip"
+            digest=$(cd "checked/$site" && sha256sum site.zip initial.zip | sha256sum | cut -d' ' -f1)
+            echo "$site=$digest" >> "$GITHUB_OUTPUT"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        id: upload
+        if: >-
+          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          github.run_attempt == '1' && !github.event.forced && !github.event.created && !github.event.deleted &&
+          needs.classify.outputs.targets != '[]' &&
+          (needs.classify.outputs.kind == 'app' ||
+           (needs.classify.outputs.kind == 'review' && github.event.before == '2f047ab7355447e4b01b7c6452f2e34fea5b7d36'))
+        with:
+          name: homes-${{ github.sha }}-${{ github.run_id }}
+          path: checked/
+          if-no-files-found: error
+          retention-days: 1
 
   studio-verify:
+    permissions:
+      actions: read
+    outputs:
+      mode: ${{ steps.gate.outputs.mode }}
     if: always()
     needs: [classify, verify]
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
       - name: Validate required checks
+        id: gate
         shell: bash
         env:
           CLASSIFY: ${{ needs.classify.result }}
@@ -74,6 +113,8 @@ jobs:
           REF: ${{ github.ref }}
           ATTEMPT: ${{ github.run_attempt }}
           FORCED: ${{ toJSON(github.event.forced) }}
+          CREATED: ${{ toJSON(github.event.created) }}
+          DELETED: ${{ toJSON(github.event.deleted) }}
         run: |
           set -euo pipefail
           [[ "$CLASSIFY" == success && "$VERIFY" == success ]] || exit 1
@@ -86,9 +127,140 @@ jobs:
               fi ;;
             *) exit 1 ;;
           esac
-          if [[ "$KIND" == app && "$EVENT" == push && "$REF" == refs/heads/main &&
-                "$ATTEMPT" == 1 && "$FORCED" == false ]]; then
-            echo candidate
-          else
-            echo checks-only
+          mode=skip
+          if [[ "$EVENT" == push && "$REF" == refs/heads/main && "$ATTEMPT" == 1 &&
+                "$FORCED" == false && "$CREATED" == false && "$DELETED" == false ]]; then
+            if [[ "$BASE" == 2f047ab7355447e4b01b7c6452f2e34fea5b7d36 && "$KIND" != docs ]]; then
+              # 首次接入只核验同版制品，分类结果无法覆盖此限制。
+              mode=verify
+            elif [[ "$KIND" == app ]]; then
+              mode=apply
+            fi
           fi
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+      - name: Confirm the previous main run finished
+        if: github.event_name == 'pull_request' && github.base_ref == 'main'
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.sha }}
+          KIND: ${{ needs.classify.outputs.kind }}
+          REVIEWED: ${{ vars.STUDIO_REVIEWED_PAIR }}
+          RECOVERY: ${{ vars.STUDIO_RECOVERED_RUN }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$BASE" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          previous=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$BASE&per_page=2" \
+            --jq '[.total_count,.workflow_runs[0].head_sha,.workflow_runs[0].run_attempt,.workflow_runs[0].status,.workflow_runs[0].conclusion,.workflow_runs[0].id] | @tsv')
+          IFS=$'\t' read -r count sha attempt state result run <<< "$previous"
+          [[ "$count" == 1 && "$sha" == "$BASE" && "$state" == completed &&
+             "$attempt" =~ ^[1-9][0-9]*$ && "$run" =~ ^[1-9][0-9]*$ ]] || exit 1
+          if [[ "$attempt" != 1 || "$result" != success ]]; then
+            # 恢复仅适用于已核查完现场的专项 PR，不能用历史重跑放过普通业务改动。
+            [[ "$KIND" == review && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ && "$REVIEWED" == "$BASE:$HEAD_SHA" &&
+               "$RECOVERY" == "$BASE:$run:$attempt:$HEAD_SHA" ]] || exit 1
+          fi
+
+  release:
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      github.run_attempt == '1' &&
+      needs.classify.outputs.targets != '[]' &&
+      (needs.studio-verify.outputs.mode == 'apply' || needs.studio-verify.outputs.mode == 'verify')
+    needs: [classify, studio-verify, verify]
+    strategy:
+      fail-fast: true
+      max-parallel: 1
+      matrix:
+        site: ${{ fromJSON(needs.classify.outputs.targets) }}
+    environment: production-${{ matrix.site }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: production-${{ matrix.site }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          artifact-ids: ${{ needs.verify.outputs.artifact }}
+          merge-multiple: true
+      - name: Verify or publish the exact checked package
+        shell: bash
+        working-directory: ${{ matrix.site }}
+        env:
+          MODE: ${{ needs.studio-verify.outputs.mode }}
+          PARENT: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.token }}
+          STATION: ${{ matrix.site }}
+          DIGEST: ${{ needs.verify.outputs[matrix.site] }}
+          HOST: ${{ secrets.STUDIO_SSH_HOST }}
+          KEY: ${{ secrets.STUDIO_SSH_PRIVATE_KEY }}
+          KNOWN_HOSTS: ${{ secrets.STUDIO_SSH_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$STATION" =~ ^(html|react|vue3)$ ]] || exit 1
+          private=$KEY
+          known=$KNOWN_HOSTS
+          host=$HOST
+          access=$GH_TOKEN
+          unset KEY KNOWN_HOSTS HOST GH_TOKEN
+          [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main && "$GITHUB_RUN_ATTEMPT" == 1 ]] || exit 1
+          [[ "$GITHUB_REPOSITORY" == HuberyYang-Studio/about-me && "$MODE" =~ ^(apply|verify)$ ]] || exit 1
+          [[ "$PARENT" =~ ^[a-f0-9]{40}$ && "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ && "$GITHUB_RUN_NUMBER" =~ ^[1-9][0-9]*$ ]] || exit 1
+          [[ "$DIGEST" =~ ^[a-f0-9]{64}$ && -f site.zip && ! -L site.zip && -f initial.zip && ! -L initial.zip && $(sha256sum site.zip initial.zip | sha256sum | cut -d' ' -f1) == "$DIGEST" ]] || exit 1
+          [[ "$host" =~ ^[0-9.]+$ && -n "$private" && "$known" == "$host ssh-ed25519 "* ]] || exit 1
+          check_main() {
+            local current
+            current=$(GH_TOKEN=$access gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+            [[ "$current" == "$GITHUB_SHA" ]] || { echo 'main 已更新，停止旧任务'; exit 1; }
+          }
+          check_main
+          temp=$(mktemp -d)
+          pid=
+          cleanup() {
+            if [[ -n "$pid" ]]; then
+              kill "$pid" 2>/dev/null || true
+              wait "$pid" 2>/dev/null || true
+            fi
+            rm -f -- "$temp/known_hosts" "$temp/agent"
+            rmdir -- "$temp"
+          }
+          trap cleanup EXIT
+          trap 'exit 1' HUP INT TERM
+          printf '%s\n' "$known" > "$temp/known_hosts"
+          export SSH_AUTH_SOCK="$temp/agent"
+          ssh-agent -D -a "$SSH_AUTH_SOCK" >/dev/null 2>&1 &
+          pid=$!
+          for _ in {1..100}; do
+            if [[ -S "$SSH_AUTH_SOCK" ]]; then break; fi
+            sleep 0.05
+          done
+          [[ -S "$SSH_AUTH_SOCK" ]] || exit 1
+          printf '%s\n' "$private" | ssh-add -t 300 - 2>/dev/null
+          unset private known
+          remote=(ssh -C -T -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -F /dev/null -o BatchMode=yes -o IdentityFile=none -o PreferredAuthentications=publickey
+                  -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$temp/known_hosts" -o GlobalKnownHostsFile=/dev/null
+                  -o HostKeyAlgorithms=ssh-ed25519 -o PubkeyAcceptedAlgorithms=rsa-sha2-512,rsa-sha2-256
+                  -o UpdateHostKeys=no -o ClearAllForwardings=yes -o ForwardAgent=no -o ConnectTimeout=15 "studio-${STATION}@$host")
+          state=$("${remote[@]}" "studio-v1 ${STATION} status" </dev/null)
+          [[ "$state" =~ ^CURRENT\ ([a-f0-9]{40})$ ]] || exit 1
+          base=${BASH_REMATCH[1]}
+          check_main
+          packet=site.zip
+          operation=$MODE
+          if [[ "$base" == af2ce4617d6f986a1a80a26bca6b4dfaa855a414 ]]; then
+            operation=seed-$MODE
+            packet=initial.zip
+          fi
+          unset access
+          result=$("${remote[@]}" "studio-v1 ${STATION} $operation $GITHUB_RUN_NUMBER $base $PARENT $GITHUB_SHA" < "$packet")
+          if [[ "$MODE" == verify ]]; then
+            [[ "$result" == "VERIFIED $base" && "$base" == af2ce4617d6f986a1a80a26bca6b4dfaa855a414 ]] || exit 1
+          elif [[ "$base" == af2ce4617d6f986a1a80a26bca6b4dfaa855a414 ]]; then
+            [[ "$result" == "DEPLOYED $GITHUB_SHA" ]] || exit 1
+          else
+            [[ "$result" == "DEPLOYED $GITHUB_SHA" || "$result" == "UNCHANGED $base" ]] || exit 1
+          fi
+          printf '%s\n' "$result" | tee -a "$GITHUB_STEP_SUMMARY"

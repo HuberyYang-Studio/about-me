@@ -43,7 +43,7 @@ pnpm test
 pnpm build
 ```
 
-每次推送和拉取请求都会触发[三站检查](.github/workflows/ci.yml)。[手动工作流](.github/workflows/deploy.yml)可以单独验证一个站点。站点发布已暂停。
+每次推送和拉取请求都会触发[三站检查](.github/workflows/ci.yml)。[手动工作流](.github/workflows/deploy.yml)可以单独验证一个站点。合入 `main` 的应用改动通过检查后，自动发布到受影响的已接入站点（HTML）。纯文档改动和手动检查不会发布。
 
 ---
 

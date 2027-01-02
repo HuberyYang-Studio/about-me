@@ -52,12 +52,31 @@ test('按站验证，未指定站点时验证全部应用，拒绝未知站点',
   assert.throws(() => run(step.run, { CHECK_SITE: 'unknown' }))
 })
 
-test('检查工作流不取得发布凭据，不上传制品，不连接服务器', () => {
-  for (const config of [ci, workflow]) {
+test('手动只检查，主分支按站串行发布已校验的制品', () => {
+  for (const config of [ci, workflow])
     assert.deepEqual(config.permissions, { contents: 'read' })
-    assert.doesNotMatch(JSON.stringify(config), /secrets|SERVER_SSH|appleboy|upload-artifact|environment|activate\.py/)
+
+  assert.doesNotMatch(JSON.stringify(workflow), /secrets|upload-artifact|environment/)
+  for (const job of [ci.jobs.classify, ci.jobs.verify, ci.jobs['studio-verify']])
+    assert.doesNotMatch(JSON.stringify(job), /secrets|SERVER_SSH|appleboy|environment|activate\.py/)
+
+  const release = ci.jobs.release
+  assert.deepEqual(release.needs, ['classify', 'studio-verify', 'verify'])
+  assert.equal(release.environment, `production-\${{ matrix.site }}`)
+  assert.equal(release.strategy['max-parallel'], 1)
+  assert.equal(release.strategy['fail-fast'], true)
+  assert.equal(release.concurrency['cancel-in-progress'], false)
+  assert.equal(release.strategy.matrix.site, `\${{ fromJSON(needs.classify.outputs.targets) }}`)
+  assert.equal(release.steps[1].env.DIGEST, `\${{ needs.verify.outputs[matrix.site] }}`)
+  assert.equal(release.steps[1]['working-directory'], `\${{ matrix.site }}`)
+  const upload = ci.jobs.verify.steps.find(s => s.uses?.startsWith('actions/upload-artifact@'))
+  for (const condition of [release.if, upload.if]) {
+    assert.match(condition, /github\.event_name == 'push'/)
+    assert.match(condition, /github\.ref == 'refs\/heads\/main'/)
+    assert.match(condition, /github\.run_attempt == '1'/)
+    assert.match(condition, /needs\.classify\.outputs\.targets != '\[\]'/)
   }
-  assert.deepEqual(Object.keys(ci.jobs).sort(), ['classify', 'studio-verify', 'verify'])
+  assert.equal(upload.with['retention-days'], 1)
   for (const job of [ci.jobs.classify, ci.jobs.verify]) {
     const checkout = job.steps.find(step => step.uses?.startsWith('actions/checkout@'))
     assert.equal(checkout.with['persist-credentials'], false)
