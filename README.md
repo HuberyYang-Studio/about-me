@@ -43,7 +43,7 @@ pnpm test
 pnpm build
 ```
 
-[CI](.github/workflows/ci.yml) checks all three sites on every push and pull request. The [manual workflow](.github/workflows/deploy.yml) checks one site at a time. On `main`, verified app changes publish automatically to the affected sites (HTML, React). Documentation changes and manual checks never publish.
+[CI](.github/workflows/ci.yml) checks all three sites on every push and pull request. The [manual workflow](.github/workflows/deploy.yml) checks one site at a time. On `main`, verified app changes publish automatically to the affected sites (HTML, React, Vue 3). Documentation changes and manual checks never publish.
 
 ---
 
