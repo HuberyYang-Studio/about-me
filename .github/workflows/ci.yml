@@ -82,7 +82,7 @@ jobs:
           github.run_attempt == '1' && !github.event.forced && !github.event.created && !github.event.deleted &&
           needs.classify.outputs.targets != '[]' &&
           (needs.classify.outputs.kind == 'app' ||
-           (needs.classify.outputs.kind == 'review' && github.event.before == 'c3d0f0e625602f3a2084709de1f72924512abe54'))
+           (needs.classify.outputs.kind == 'review' && github.event.before == '0b753b00d4f5db7de8173f826cf4b7c076e79ce1'))
         with:
           name: homes-${{ github.sha }}-${{ github.run_id }}
           path: checked/
@@ -130,7 +130,7 @@ jobs:
           mode=skip
           if [[ "$EVENT" == push && "$REF" == refs/heads/main && "$ATTEMPT" == 1 &&
                 "$FORCED" == false && "$CREATED" == false && "$DELETED" == false ]]; then
-            if [[ "$BASE" == c3d0f0e625602f3a2084709de1f72924512abe54 && "$KIND" != docs ]]; then
+            if [[ "$BASE" == 0b753b00d4f5db7de8173f826cf4b7c076e79ce1 && "$KIND" != docs ]]; then
               # 首次接入只核验同版制品，分类结果无法覆盖此限制。
               mode=verify
             elif [[ "$KIND" == app ]]; then
