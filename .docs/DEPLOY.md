@@ -6,7 +6,7 @@
 
 保留原有单站命令 `pnpm run deploy:html`、`pnpm run deploy:react` 和 `pnpm run deploy:vue3`。这些命令通过 GitHub CLI 调用主分支的[手动工作流](../.github/workflows/deploy.yml)，只检查选中的站点。请在 [Actions](https://github.com/HuberyYang-Studio/about-me/actions/workflows/deploy.yml) 查看结果。
 
-自动发布已接入 HTML。仅首次推送到 `main` 且检查通过的应用改动可发布。单站改动只发本站，共享资源按站依次执行，失败即停。每次合入前检查上一轮主分支任务，未完成时等它结束再重跑当前拉取请求检查，失败时先核实各站回执并完成恢复。纯文档、手动检查和历史重跑均不发布。工作流或部署配置改动须审查，新站接入首轮只核对原站制品。
+自动发布已接入 HTML、React。仅首次推送到 `main` 且检查通过的应用改动可发布。单站改动只发本站，共享资源按站依次执行，失败即停。每次合入前检查上一轮主分支任务，未完成时等它结束再重跑当前拉取请求检查，失败时先核实各站回执并完成恢复。纯文档、手动检查和历史重跑均不发布。工作流或部署配置改动须审查，新站接入首轮只核对原站制品。
 
 上轮失败、取消或已重跑时，普通改动一律拦截。核对每站回执，恢复已知健康版本后，用单独的部署修复 PR 处理。必须等上轮任务结束，审核合并结果时临时设置 `STUDIO_REVIEWED_PAIR`（基线 SHA、PR 合并 SHA）和 `STUDIO_RECOVERED_RUN`（基线 SHA、上轮运行 ID、尝试号、PR 合并 SHA）。各字段用英文冒号连接，检查结束即删除。业务与文档 PR 不走此例外。
 
